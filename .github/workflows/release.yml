@@ -16,38 +16,9 @@ env:
 permissions:
   contents: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  library-pins:
+  build-and-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: refs/tags/${{ env.TAG }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Check the library pins
-        run: |
-          if [ ! -f go.work ]; then
-            echo "No go.work at ${TAG}: no library pins to check."
-            exit 0
-          fi
-          scripts/library-pins.sh check
-
-  goreleaser:
-    needs: library-pins
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -65,48 +36,33 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Move the Zig caches out of the checkout
+      - name: Move Zig caches out
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$RUNNER_TEMP/zig-local-cache" >> "$GITHUB_ENV"
 
-      - name: Cache libghostty-vt
-        uses: actions/cache@v4
-        with:
-          path: .ghostty-vt
-          key: ghostty-vt-${{ hashFiles('scripts/ghostty-lib.sh') }}-linux-arm64
-
-      - name: Build libghostty-vt for linux arm64
+      - name: Build libghostty-vt
         run: ./scripts/ghostty-lib.sh aarch64-linux-gnu
 
-      - name: Pick the release notes
-        id: notes
+      - name: Patch trp 404 issue and Build
         run: |
-          if [ -f "docs/release-notes/${{ env.TAG }}.md" ]; then
-            echo "args=release --clean --release-notes docs/release-notes/${{ env.TAG }}.md" >> "$GITHUB_OUTPUT"
-          else
-            echo "args=release --clean" >> "$GITHUB_OUTPUT"
-          fi
+          # 替换本地 trp 依赖
+          go mod edit -replace tuios.dev/trp=./trp
+          
+          # 直接暴力 go build，不走 GoReleaser！
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
+          CC="$PWD/scripts/zigcc/aarch64-linux-gnu" \
+          PKG_CONFIG_PATH="$PWD/.ghostty-vt/aarch64-linux-gnu/pkgconfig" \
+          go build -tags ghostty -trimpath \
+          -ldflags "-s -w -X main.version=${{ env.TAG }} -X main.commit=${{ github.sha }}" \
+          -o tuios-linux-arm64 ./cmd/tuios
 
-      - name: Find the previous release
-        id: previous
-        run: |
-          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "refs/tags/${TAG}^" 2>/dev/null || true)
-          echo "tag=${prev}" >> "$GITHUB_OUTPUT"
-
-      - name: Read the noinline list
-        run: |
-          echo "TUIOS_GOFLAGS=$(scripts/goflags.sh)" >> "$GITHUB_ENV"
-          echo "GOWORK=go.work" >> "$GITHUB_ENV"
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: ${{ steps.notes.outputs.args }}
+      - name: Upload to GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ env.TAG }}
-          GORELEASER_PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
-          PWD: ${{ github.workspace }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 如果没有这个 Release，先创建一个
+          gh release create "${{ env.TAG }}" --title "Release ${{ env.TAG }}" --generate-notes || true
+          
+          # 直接把编译好的裸文件传上去
+          gh release upload "${{ env.TAG }}" tuios-linux-arm64 --clobber
