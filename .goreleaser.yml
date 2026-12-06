@@ -53,6 +53,7 @@ archives:
     files:
       - README.md
       - LICENSE*
+      # 如果下面的文件不存在导致打包报错，请将其注释掉
       - src: sketch/LICENSE
         dst: licenses/sketch/LICENSE
       - src: sketch/raster/fonts/NOTICE
@@ -100,7 +101,7 @@ release:
     owner: Gaurav-Gosain
     name: tuios
   draft: false
-  # 强制自动开启预发行（这是修复 --prerelease 报错的核心）
+  # 强制自动开启预发行
   prerelease: true 
   mode: replace
   extra_files:
