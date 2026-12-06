@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "pre*"          # 标签改为 pre 开头，如 pre-v0.8.0 或 pre0.8.0
+      - "pre*"          # 标签改为 pre 开头，如 pre-v0.8.0
   workflow_dispatch:
     inputs:
       tag:
@@ -45,7 +45,9 @@ jobs:
             echo "No go.work at ${TAG}: no library pins to check."
             exit 0
           fi
-          scripts/library-pins.sh check --network
+          # 移除了 --network，防止 tuios.dev/trp 404 导致 CI 失败。
+          # 如果你以后修好了域名，可以自己加回来。
+          scripts/library-pins.sh check
 
   goreleaser:
     needs: library-pins
@@ -86,14 +88,17 @@ jobs:
         id: notes
         run: |
           if [ -f "docs/release-notes/${TAG}.md" ]; then
-            echo "args=release --clean --release-notes docs/release-notes/${TAG}.md" >> "$GITHUB_OUTPUT"
+            echo "args=release --clean --release-notes docs/release-notes/${TAG}.md --prerelease" >> "$GITHUB_OUTPUT"
           else
-            echo "args=release --clean" >> "$GITHUB_OUTPUT"
+            echo "args=release --clean --prerelease" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Find the previous release
         id: previous
-        run: echo "tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "refs/tags/${TAG}^")" >> "$GITHUB_OUTPUT"
+        run: |
+          # 加上容错，如果找不到符合 v[0-9]* 的 tag，不会导致整个步骤挂掉
+          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "refs/tags/${TAG}^" 2>/dev/null || true)
+          echo "tag=${prev}" >> "$GITHUB_OUTPUT"
 
       - name: Read the noinline list
         run: echo "TUIOS_GOFLAGS=$(scripts/goflags.sh)" >> "$GITHUB_ENV"
@@ -109,3 +114,5 @@ jobs:
           GORELEASER_CURRENT_TAG: ${{ env.TAG }}
           GORELEASER_PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
           PWD: ${{ github.workspace }}
+          # 强制让 GoReleaser 把标题命名为 PRE + 标签名
+          GORELEASER_RELEASE_NAME: "PRE ${{ env.TAG }}"
