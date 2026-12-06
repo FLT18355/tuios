@@ -1,6 +1,3 @@
-# GoReleaser configuration for TUIOS
-# Documentation: https://goreleaser.com
-
 version: 2
 
 env:
@@ -16,7 +13,6 @@ before:
     - go mod tidy
 
 builds:
-  # 仅保留 Linux ARM64 的带 Ghostty 渲染引擎的 TUI 编译
   - id: tuios-ghostty-linux-arm64
     main: ./cmd/tuios
     binary: tuios
@@ -53,7 +49,6 @@ archives:
     files:
       - README.md
       - LICENSE*
-      # 如果下面的文件不存在导致打包报错，请将其注释掉
       - src: sketch/LICENSE
         dst: licenses/sketch/LICENSE
       - src: sketch/raster/fonts/NOTICE
@@ -101,8 +96,8 @@ release:
     owner: Gaurav-Gosain
     name: tuios
   draft: false
-  # 强制自动开启预发行
-  prerelease: true 
+  # 改为 auto，如果是 v1.0.0-beta.1 会默认标为预发行，如果是 v1.0.0 则为正式版
+  prerelease: auto 
   mode: replace
   extra_files:
     - glob: ./.dev/release/tuios-plugins_*.tar.gz

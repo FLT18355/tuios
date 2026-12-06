@@ -3,18 +3,15 @@ name: Release
 on:
   push:
     tags:
-      - "pre*"          # 保持你原有的触发逻辑，如 pre-6767
+      - "v*"            # 改为标准的 v 开头，如 v0.1.0
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to release, for example pre-6767
+        description: Existing tag to release, for example v0.1.0
         required: true
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
-  # 自动将 pre-6767 转换为 GoReleaser 能识别的 SemVer 格式 v0.0.0-pre.6767
-  # 如果本身已经是 v 开头的规范 tag，则直接使用原标签
-  SEMVER_TAG: ${{ startsWith(inputs.tag || github.ref_name, 'pre') && format('v0.0.0-{0}', replace(inputs.tag || github.ref_name, '-', '.')) || inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -88,9 +85,8 @@ jobs:
       - name: Pick the release notes
         id: notes
         run: |
-          # 查找文档时依然用原始 TAG
-          if [ -f "docs/release-notes/${TAG}.md" ]; then
-            echo "args=release --clean --release-notes docs/release-notes/${TAG}.md" >> "$GITHUB_OUTPUT"
+          if [ -f "docs/release-notes/${{ env.TAG }}.md" ]; then
+            echo "args=release --clean --release-notes docs/release-notes/${{ env.TAG }}.md" >> "$GITHUB_OUTPUT"
           else
             echo "args=release --clean" >> "$GITHUB_OUTPUT"
           fi
@@ -112,9 +108,6 @@ jobs:
           args: ${{ steps.notes.outputs.args }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 传入转换后的 SEMVER_TAG 给 GoReleaser 解析
-          GORELEASER_CURRENT_TAG: ${{ env.SEMVER_TAG }}
+          GORELEASER_CURRENT_TAG: ${{ env.TAG }}
           GORELEASER_PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
           PWD: ${{ github.workspace }}
-          # 标题显示原始标签名
-          GORELEASER_RELEASE_NAME: "PRE ${{ env.TAG }}"
