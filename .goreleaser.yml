@@ -1,114 +1,50 @@
-name: Release
+version: 2
 
-on:
-  push:
+git:
+  ignore_tags:
+    - "*/v*"
+
+before:
+  hooks:
+    - go mod edit -replace tuios.dev/trp=./trp
+    - ./scripts/plugin-assets.sh {{ .Version }}
+
+builds:
+  - id: tuios-ghostty-linux-arm64
+    main: ./cmd/tuios
+    binary: tuios
     tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing tag to release, e.g. v0.1.0'
-        required: true
+      - ghostty
+    env:
+      - GOFLAGS={{ .Env.TUIOS_GOFLAGS }}
+      - CGO_ENABLED=1
+      - CC={{ .Env.PWD }}/scripts/zigcc/aarch64-linux-gnu
+      - PKG_CONFIG_PATH={{ .Env.PWD }}/.ghostty-vt/aarch64-linux-gnu/pkgconfig
+    goos:
+      - linux
+    goarch:
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.Commit}}
+      - -X main.date={{.Date}}
+      - -X main.builtBy=goreleaser
+    flags:
+      - -trimpath
 
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
+archives:
+  - format: binary
+    name_template: "tuios-linux-arm64"
 
-permissions:
-  contents: write
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
 
-concurrency:
-  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
-  cancel-in-progress: false
-
-jobs:
-  library-pins:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: refs/tags/${{ env.TAG }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Check the library pins
-        run: |
-          if [ ! -f go.work ]; then
-            echo "No go.work at ${TAG}: no library pins to check."
-            exit 0
-          fi
-          # 移除 --network 防止报错
-          scripts/library-pins.sh check
-
-  goreleaser:
-    needs: library-pins
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: refs/tags/${{ env.TAG }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Set up Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
-      - name: Move the Zig caches out of the checkout
-        run: |
-          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_ENV"
-          echo "ZIG_LOCAL_CACHE_DIR=$RUNNER_TEMP/zig-local-cache" >> "$GITHUB_ENV"
-
-      - name: Cache libghostty-vt
-        uses: actions/cache@v4
-        with:
-          path: .ghostty-vt
-          key: ghostty-vt-${{ hashFiles('scripts/ghostty-lib.sh') }}-linux-arm64
-
-      - name: Build libghostty-vt for linux arm64
-        run: ./scripts/ghostty-lib.sh aarch64-linux-gnu
-
-      - name: Pick the release notes
-        id: notes
-        run: |
-          if [ -f "docs/release-notes/${{ env.TAG }}.md" ]; then
-            echo "args=release --clean --release-notes docs/release-notes/${{ env.TAG }}.md" >> "$GITHUB_OUTPUT"
-          else
-            echo "args=release --clean" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Find the previous release
-        id: previous
-        run: |
-          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "refs/tags/${TAG}^" 2>/dev/null || true)
-          echo "tag=${prev}" >> "$GITHUB_OUTPUT"
-
-      - name: Read the noinline list
-        run: |
-          echo "TUIOS_GOFLAGS=$(scripts/goflags.sh)" >> "$GITHUB_ENV"
-          # 允许读取本地的 go.work
-          echo "GOWORK=go.work" >> "$GITHUB_ENV"
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: ${{ steps.notes.outputs.args }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ env.TAG }}
-          GORELEASER_PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
-          PWD: ${{ github.workspace }}
+release:
+  github:
+    owner: Gaurav-Gosain
+    name: tuios
+  draft: false
+  prerelease: auto
+  mode: replace
