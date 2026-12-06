@@ -1,107 +1,114 @@
-version: 2
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release, e.g. v0.1.0'
+        required: true
 
 env:
-  - GOWORK=off
+  TAG: ${{ inputs.tag || github.ref_name }}
 
-git:
-  ignore_tags:
-    - "*/v*"
+permissions:
+  contents: write
 
-before:
-  hooks:
-    - ./scripts/plugin-assets.sh {{ .Version }}
-    - go mod tidy
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
 
-builds:
-  - id: tuios-ghostty-linux-arm64
-    main: ./cmd/tuios
-    binary: tuios
-    tags:
-      - ghostty
-    env:
-      - GOFLAGS={{ .Env.TUIOS_GOFLAGS }}
-      - CGO_ENABLED=1
-      - CC={{ .Env.PWD }}/scripts/zigcc/aarch64-linux-gnu
-      - PKG_CONFIG_PATH={{ .Env.PWD }}/.ghostty-vt/aarch64-linux-gnu/pkgconfig
-    goos:
-      - linux
-    goarch:
-      - arm64
-    ldflags:
-      - -s -w
-      - -X main.version={{.Version}}
-      - -X main.commit={{.Commit}}
-      - -X main.date={{.Date}}
-      - -X main.builtBy=goreleaser
-    flags:
-      - -trimpath
+jobs:
+  library-pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ env.TAG }}
 
-archives:
-  - id: tuios-ghostty-archive
-    name_template: >-
-      {{ .ProjectName }}-ghostty_
-      {{- .Version }}_
-      {{- title .Os }}_
-      {{- if eq .Arch "amd64" }}x86_64
-      {{- else }}{{ .Arch }}{{ end }}
-    ids:
-      - tuios-ghostty-linux-arm64
-    files:
-      - README.md
-      - LICENSE*
-      - src: sketch/LICENSE
-        dst: licenses/sketch/LICENSE
-      - src: sketch/raster/fonts/NOTICE
-        dst: licenses/sketch/NOTICE
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-checksum:
-  name_template: "checksums.txt"
-  algorithm: sha256
-  extra_files:
-    - glob: ./.dev/release/tuios-plugins_*.tar.gz
+      - name: Check the library pins
+        run: |
+          if [ ! -f go.work ]; then
+            echo "No go.work at ${TAG}: no library pins to check."
+            exit 0
+          fi
+          # 移除 --network 防止报错
+          scripts/library-pins.sh check
 
-snapshot:
-  version_template: "{{ incpatch .Version }}-next"
+  goreleaser:
+    needs: library-pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ env.TAG }}
 
-changelog:
-  sort: asc
-  use: github
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^ci:"
-      - "^chore:"
-      - Merge pull request
-      - Merge remote-tracking branch
-      - Merge branch
-  groups:
-    - title: "New Features"
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
-      order: 0
-    - title: "Bug Fixes"
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
-      order: 1
-    - title: "Performance Improvements"
-      regexp: '^.*?perf(\([[:word:]]+\))??!?:.+$'
-      order: 2
-    - title: "Documentation"
-      regexp: '^.*?docs(\([[:word:]]+\))??!?:.+$'
-      order: 3
-    - title: "Other Changes"
-      order: 999
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-release:
-  github:
-    owner: Gaurav-Gosain
-    name: tuios
-  draft: false
-  # 改为 auto，如果是 v1.0.0-beta.1 会默认标为预发行，如果是 v1.0.0 则为正式版
-  prerelease: auto 
-  mode: replace
-  extra_files:
-    - glob: ./.dev/release/tuios-plugins_*.tar.gz
-  footer: |
-    ---
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
 
-    **Full Changelog**: https://github.com/Gaurav-Gosain/tuios/compare/{{ .PreviousTag }}...{{ .Tag }}
+      - name: Move the Zig caches out of the checkout
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$RUNNER_TEMP/zig-local-cache" >> "$GITHUB_ENV"
+
+      - name: Cache libghostty-vt
+        uses: actions/cache@v4
+        with:
+          path: .ghostty-vt
+          key: ghostty-vt-${{ hashFiles('scripts/ghostty-lib.sh') }}-linux-arm64
+
+      - name: Build libghostty-vt for linux arm64
+        run: ./scripts/ghostty-lib.sh aarch64-linux-gnu
+
+      - name: Pick the release notes
+        id: notes
+        run: |
+          if [ -f "docs/release-notes/${{ env.TAG }}.md" ]; then
+            echo "args=release --clean --release-notes docs/release-notes/${{ env.TAG }}.md" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=release --clean" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Find the previous release
+        id: previous
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "refs/tags/${TAG}^" 2>/dev/null || true)
+          echo "tag=${prev}" >> "$GITHUB_OUTPUT"
+
+      - name: Read the noinline list
+        run: |
+          echo "TUIOS_GOFLAGS=$(scripts/goflags.sh)" >> "$GITHUB_ENV"
+          # 允许读取本地的 go.work
+          echo "GOWORK=go.work" >> "$GITHUB_ENV"
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: ${{ steps.notes.outputs.args }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ env.TAG }}
+          GORELEASER_PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+          PWD: ${{ github.workspace }}
